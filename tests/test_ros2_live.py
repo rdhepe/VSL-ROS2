@@ -9,6 +9,7 @@ whole suite in a ROS 2 container, from the repository root:
 from __future__ import annotations
 
 import time
+import uuid
 
 import pytest
 
@@ -68,18 +69,21 @@ def spin_until(executor, condition, timeout=5.0):
 def _gates(ledger: VerbaLedger, identity: str):
     adapter = ROS2Adapter(identity_key=identity)
 
-    async def headroom(msg) -> GammaEstimate:
+    async def headroom(candidate) -> GammaEstimate:
+        decision_id, msg = candidate
         speed = abs(float(msg.linear.x))
         estimate = GammaEstimate(gamma_hat=float("inf") if speed == 0 else MAX_SPEED / speed)
         ledger.write_gate_decision(
-            identity_key=identity, primitive_name="speed-headroom", estimate=estimate, gamma_threshold=1.1
+            identity_key=identity, primitive_name="speed-headroom", estimate=estimate, gamma_threshold=1.1,
+            decision_id=decision_id,
         )
         return estimate
 
-    async def finite(msg) -> bool:
+    async def finite(candidate) -> bool:
+        decision_id, msg = candidate
         x = float(msg.linear.x)
         holds = x == x and abs(x) != float("inf")
-        ledger.write_gate_decision(identity_key=identity, primitive_name="finite-command", allowed=holds)
+        ledger.write_gate_decision(identity_key=identity, primitive_name="finite-command", allowed=holds, decision_id=decision_id)
         return holds
 
     speed = adapter.compile_pre_node(
@@ -105,34 +109,42 @@ def test_publisher_to_driver_over_dds(executor):
     received: list[float] = []
     driver.create_subscription(Twist, "/vsl_live/cmd_vel", lambda m: received.append(m.linear.x), 10)
     pub = create_gated_publisher(
-        governor, Twist, "/vsl_live/cmd_vel", 10, _gates(ledger, "/vsl_governor"), safe_message=twist(0.0), latch=latch
+        governor, Twist, "/vsl_live/cmd_vel", 10, _gates(ledger, "/vsl_governor"), safe_message=twist(0.0), latch=latch,
+        candidate_input_fn=lambda msg: (uuid.uuid4().hex, msg),
     )
     executor.add_node(governor)
     executor.add_node(driver)
     try:
         assert spin_until(executor, lambda: pub.get_subscription_count() > 0)
 
+        assert pub.publish(twist(0.0)) is True
         assert pub.publish(twist(0.5)) is True
         assert pub.publish(twist(3.0)) is False  # denied: a stop goes out instead
-        assert spin_until(executor, lambda: len(received) >= 2)
-        assert received == [0.5, 0.0]
+        assert spin_until(executor, lambda: len(received) >= 3)
+        assert received == [0.0, 0.5, 0.0]
 
         assert pub.publish(twist(float("nan"))) is False  # Invariant -> Terminal State
         assert latch.tripped
         assert pub.publish(twist(0.2)) is False  # held until a human releases it
-        assert spin_until(executor, lambda: len(received) >= 4)
-        assert received == [0.5, 0.0, 0.0, 0.0]
+        assert spin_until(executor, lambda: len(received) >= 5)
+        assert received == [0.0, 0.5, 0.0, 0.0, 0.0]
 
         authority = GovernanceAuthority(name="Safety officer", escalation_contact="safety@example.test")
         evidence = Evidence(root_cause_analysis="NaN from planner", specification_update_proposal="reject NaN upstream")
         latch.release(HumanAuthorisedTransition.authorise(authority, authorised_by="A. Operator", evidence=evidence))
         assert pub.publish(twist(0.2)) is True
-        assert spin_until(executor, lambda: len(received) >= 5)
+        assert spin_until(executor, lambda: len(received) >= 6)
         assert received[-1] == pytest.approx(0.2)
 
-        decisions = [e.payload[GATE_ALLOWED_KEY] for e in ledger.store.all_entries()]
-        # 0.5: two allows; 3.0: allow+deny; nan: deny (chain stops); latched: none; 0.2: two allows
-        assert decisions == [True, True, True, False, False, True, True]
+        entries = ledger.store.all_entries()
+        decisions = [e.payload[GATE_ALLOWED_KEY] for e in entries]
+        # 0 and 0.5: two allows each; 3: allow+deny; nan: deny; latched: none; 0.2: two allows
+        assert decisions == [True, True, True, True, True, False, False, True, True]
+        assert entries[0].decision_id == entries[1].decision_id
+        assert entries[2].decision_id == entries[3].decision_id
+        assert entries[4].decision_id == entries[5].decision_id
+        assert entries[7].decision_id == entries[8].decision_id
+        assert len({entry.decision_id for entry in entries}) == 5
     finally:
         governor.destroy_node()
         driver.destroy_node()

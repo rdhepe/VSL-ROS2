@@ -5,11 +5,13 @@ import time
 import pytest
 
 from conftest import E_STOP, Twist, finite_speed_invariant, speed_headroom_gate
+from vsl_core.constructs import Invariant, PreNode
 from vsl_core.exceptions import AutomationDeniedException, InvariantViolation
 from vsl_core.governance import GovernanceAuthority, HumanAuthorisedTransition
 from vsl_core.identity import Evidence
+from vsl_core.metrics import GammaEstimate
 
-from vsl_ros2 import GateRunner, TerminalLatch, VSLGateBlocked
+from vsl_ros2 import GateRunner, ROS2Adapter, TerminalLatch, VSLGateBlocked
 
 
 @pytest.fixture
@@ -61,6 +63,67 @@ def test_gate_error_fails_closed(runner):
     with pytest.raises(VSLGateBlocked) as info:
         runner.check(broken, Twist(0.1))
     assert isinstance(info.value.error, RuntimeError) and info.value.denial is None
+    assert info.value.__cause__ is info.value.error
+
+
+@pytest.mark.parametrize("value", ["false", "", 0, 1, None, [], {}, [True]])
+def test_non_boolean_invariant_is_evaluation_error_and_stops_chain(runner, value):
+    async def rule(_):
+        return value
+
+    calls = []
+
+    async def action_gate(_):
+        calls.append("ran")
+
+    gate = ROS2Adapter().compile_invariant(Invariant(name="strict", description="d", rule=rule, on_violation=E_STOP))
+    latch = TerminalLatch()
+    with pytest.raises(VSLGateBlocked) as info:
+        runner.check([gate, action_gate], None, latch=latch)
+    assert isinstance(info.value.error, TypeError)
+    assert info.value.__cause__ is info.value.error
+    assert info.value.denial is None and not latch.tripped and calls == []
+
+
+@pytest.mark.parametrize("value", [None, True, 5, "safe", []])
+def test_invalid_monitor_result_is_evaluation_error(runner, value):
+    async def monitor(_):
+        return value
+
+    gate = ROS2Adapter().compile_pre_node(PreNode(name="strict", description="d", monitor=monitor))
+    with pytest.raises(VSLGateBlocked) as info:
+        runner.check(gate, None)
+    assert isinstance(info.value.error, TypeError)
+    assert info.value.__cause__ is info.value.error and info.value.denial is None
+
+
+def test_non_boolean_sufficiency_is_evaluation_error(runner):
+    class InvalidEstimate(GammaEstimate):
+        def sufficient(self, threshold=1.1):
+            return "yes"
+
+    async def monitor(_):
+        return InvalidEstimate(gamma_hat=2)
+
+    gate = ROS2Adapter().compile_pre_node(PreNode(name="strict", description="d", monitor=monitor))
+    with pytest.raises(VSLGateBlocked) as info:
+        runner.check(gate, None)
+    assert isinstance(info.value.error, TypeError)
+    assert info.value.__cause__ is info.value.error and info.value.denial is None
+
+
+@pytest.mark.parametrize("speed", [0.91, 1.0, 3.0])
+def test_speed_with_insufficient_margin_is_denied(runner, speed):
+    with pytest.raises(VSLGateBlocked) as info:
+        runner.check(speed_headroom_gate(), Twist(speed))
+    assert isinstance(info.value.denial, AutomationDeniedException)
+    assert info.value.error is None and info.value.__cause__ is info.value.denial
+
+
+@pytest.mark.parametrize("speed", [float("nan"), float("inf"), -float("inf")])
+def test_invalid_speed_is_never_allowed(runner, speed):
+    with pytest.raises(VSLGateBlocked):
+        runner.check([finite_speed_invariant(), speed_headroom_gate()], Twist(speed))
 
 
 def test_timeout_fails_closed(runner):

@@ -1,3 +1,4 @@
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -9,12 +10,16 @@ from conftest import (
     finite_speed_invariant,
     speed_headroom_gate,
 )
+from vsl_core.constructs import Invariant, PreNode
 from vsl_core.exceptions import InvariantViolation
+from vsl_core.ledger import Enforcement, JsonlLedgerStore, LEDGER_SCHEMA_VERSION, VerbaLedger
+from vsl_core.metrics import GammaEstimate
 
 from vsl_ros2 import (
     GatedActionClient,
     GatedClient,
     GatedPublisher,
+    ROS2Adapter,
     TerminalLatch,
     VSLGateBlocked,
     create_gated_publisher,
@@ -34,6 +39,91 @@ def test_publisher_allows_then_publishes():
     msg = Twist(0.5)
     assert gated.publish(msg) is True
     assert pub.published == [msg]
+
+
+def test_zero_speed_headroom_core_compatibility():
+    pub = FakePublisher()
+    gated = GatedPublisher(pub, [finite_speed_invariant(), speed_headroom_gate()], raise_on_block=True)
+    assert gated.publish(Twist(0.0)) is True
+    assert len(pub.published) == 1 and pub.published[0].linear_x == 0.0
+
+
+@pytest.mark.skipif(LEDGER_SCHEMA_VERSION != "1.1", reason="requires core's unbounded-headroom ledger format")
+def test_zero_speed_decision_records_unbounded_headroom(tmp_path):
+    path = tmp_path / "decisions.jsonl"
+    ledger = VerbaLedger(JsonlLedgerStore(path))
+
+    async def headroom(msg):
+        speed = abs(float(msg.linear_x))
+        estimate = GammaEstimate(gamma_hat=float("inf") if speed == 0 else 1.0 / speed)
+        ledger.write_gate_decision(
+            identity_key="robot", instance_id="run-1", decision_id="stop-1",
+            primitive_name="speed-headroom", estimate=estimate, gamma_threshold=1.1,
+        )
+        return estimate
+
+    gate = ROS2Adapter(identity_key="robot").compile_pre_node(
+        PreNode(name="speed-headroom", description="Speed margin", monitor=headroom, gamma_threshold=1.1)
+    )
+    pub = FakePublisher()
+    message = Twist(0.0)
+    assert GatedPublisher(pub, [finite_speed_invariant(), gate], raise_on_block=True).publish(message) is True
+    ledger.write_action(identity_key="robot", instance_id="run-1", decision_id="stop-1", action_name="publish")
+
+    assert pub.published == [message]
+    reopened = VerbaLedger(JsonlLedgerStore(path))
+    decision, action = reopened.store.all_entries()
+    assert decision.payload["gamma_hat"] == decision.payload["robust_gamma"] == "Infinity"
+    assert decision.payload["allowed"] is True and decision.schema_version == "1.1"
+    assert decision.identity_key == action.identity_key == "robot"
+    assert decision.instance_id == action.instance_id == "run-1"
+    assert decision.decision_id == action.decision_id == "stop-1"
+    assert reopened.enforcement("stop-1") == Enforcement.BEFORE_ACTION
+    assert reopened.verify_integrity()
+    persisted = [json.loads(line, parse_constant=lambda value: pytest.fail(f"invalid JSON constant: {value}"))
+                 for line in path.read_text(encoding="utf-8").splitlines()]
+    assert persisted[0]["payload"]["gamma_hat"] == "Infinity"
+
+
+@pytest.mark.parametrize("denial_first", [True, False])
+def test_zero_speed_does_not_bypass_other_gates(denial_first):
+    async def deny(_):
+        return False
+
+    pub = FakePublisher()
+    gate = ROS2Adapter().compile_invariant(Invariant(name="other-safety-check", description="d", rule=deny))
+    gates = [gate, speed_headroom_gate()] if denial_first else [speed_headroom_gate(), gate]
+    gated = GatedPublisher(pub, gates, raise_on_block=True)
+    with pytest.raises(VSLGateBlocked) as info:
+        gated.publish(Twist(0.0))
+    assert isinstance(info.value.denial, InvariantViolation)
+    assert pub.published == []
+
+
+def test_invalid_headroom_measurement_does_not_publish():
+    pub = FakePublisher()
+    gated = GatedPublisher(pub, speed_headroom_gate(), raise_on_block=True)
+    with pytest.raises(VSLGateBlocked) as info:
+        gated.publish(Twist(float("nan")))
+    assert isinstance(info.value.error, ValueError)
+    assert info.value.__cause__ is info.value.error and info.value.denial is None
+    assert pub.published == []
+
+
+@pytest.mark.parametrize("value", ["yes", 1, None, []])
+def test_invalid_invariant_publishes_only_configured_safe_message(value):
+    async def rule(_):
+        return value
+
+    pub = FakePublisher()
+    stop = Twist(0.0)
+    gate = ROS2Adapter().compile_invariant(Invariant(name="strict", description="d", rule=rule))
+    gated = GatedPublisher(pub, gate, safe_message=stop, raise_on_block=True)
+    with pytest.raises(VSLGateBlocked) as info:
+        gated.publish(Twist(0.5))
+    assert isinstance(info.value.error, TypeError)
+    assert info.value.__cause__ is info.value.error and info.value.denial is None
+    assert pub.published == [stop]
 
 
 def test_publisher_blocks_and_publishes_safe_message():

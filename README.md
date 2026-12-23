@@ -324,9 +324,13 @@ vsl-core gates are `async` and rclpy executors aren't asyncio loops, so the wrap
 
 Nothing in the adapter or its gates writes to a `VerbaLedger`. The application records its own gate decisions with `write_gate_decision()`, and closes a block with a `PRE_NODE` (the fallback: the goal not sent) and a `VERIFICATION`, as `vsl_guard`'s `_record_decision` does. The `InterventionWitness`, which the application constructs explicitly with its ledger, records ROS 2's interventions. Record decisions that change something (goals, service calls, interventions), not every 50 Hz message.
 
-To record the side effect itself, call `ledger.write_action(identity_key=..., action_name=..., decision_id=...)` where your node sends the goal or handles the request, with the same `decision_id` as its gate decisions. `ledger.enforcement(decision_id)` then reads `BEFORE_ACTION` when every gate decision came before the action (or a denial stopped it), and `AFTER_ACTION` when the action came first. `vsl_guard` doesn't write action records yet.
+To record the side effect itself, call `ledger.write_action(identity_key=..., action_name=..., decision_id=..., instance_id=...)` after your node sends the goal or handles the request. Use the same `decision_id`, `identity_key` and `instance_id` (including `None`) on the action and its gate decisions. `ledger.enforcement(decision_id)` then reads `BEFORE_ACTION` when the matching gate decisions came before the action (or a denial stopped it), and `AFTER_ACTION` when the action came first. `vsl_guard` doesn't write action records yet.
 
 For a PreNode of your own, vsl-core never measures Gamma: your monitor computes `gamma_hat` as a ratio where 1.0 is break-even, returns `0.0` when its input is missing or stale, and keeps thresholds above 1.0 (`ROBUST_GAMMA_HIGH_STAKES_THRESHOLD`, 1.2, near people).
+
+Rules must return actual `bool` values, and PreNode monitors must return `GammaEstimate` values. Invalid results block as evaluation errors, not policy denials; update downstream monitors and rules accordingly. The core revision containing VSL-Core PR #19 supports positive-infinite Gamma for genuinely unbounded headroom, such as a zero-speed ratio, without bypassing other gates. Its schema 1.1 gate records store positive-infinite `gamma_hat` and `robust_gamma` as the JSON string `"Infinity"`; consumers must account for that representation. Core PR #18's intermediate implementation rejects this value, so use a core revision with the subsequent fix for such monitors. Check the actual installed revision: its declared version alone does not distinguish it from earlier code with the same version.
+
+Core PR #18 also changes the derivation of Cluster keys. Recompute current configured keys from their members when migrating; retain historical ledger entries unchanged.
 
 ## Multi-robot systems: handovers and Cluster Gamma
 
