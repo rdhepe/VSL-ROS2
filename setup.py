@@ -24,7 +24,7 @@ def _data_files():
 
 setup(
     name="vsl-ros2",
-    version="0.2.1",
+    version="0.2.2",
     description=(
         "ROS 2 (rclpy) adapter for VSL (VERBA Specification Language) -- reads ROS 2's own verdicts "
         "(Nav2 collision monitor, diagnostics, lifecycle, e-stop) as vsl-core Invariants and adds what "
@@ -34,7 +34,7 @@ setup(
     long_description_content_type="text/markdown",
     author="Super Semantics",
     author_email="hello@supersemantics.org",
-    license="MIT",
+    license="Apache-2.0",
     url="https://github.com/supersemantics/VSL-ROS2",
     project_urls={
         "Repository": "https://github.com/supersemantics/VSL-ROS2",

@@ -404,4 +404,4 @@ hello@supersemantics.org
 
 ## License
 
-MIT -- see LICENSE. Copyright Super Semantics.
+Apache License 2.0. See [LICENSE](https://github.com/supersemantics/VSL-ROS2/blob/HEAD/LICENSE). Copyright Super Semantics.

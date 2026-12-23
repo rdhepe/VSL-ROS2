@@ -44,7 +44,7 @@ from .runner import DEFAULT_TIMEOUT_SEC, GateRunner, TerminalLatch, VSLGateBlock
 from .supervisor import GoalSupervisor, cancel_accepted
 from .witness import InterventionWitness
 
-__version__ = "0.2.1"
+__version__ = "0.2.2"
 
 # Gates are built without an assurance basis, and the docs use write_action /
 # enforcement; both arrived in vsl-core 0.4.0 (handovers in 0.3.0).

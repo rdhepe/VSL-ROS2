@@ -2,7 +2,7 @@
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
 <package format="3">
   <name>vsl_ros2</name>
-  <version>0.2.1</version>
+  <version>0.2.2</version>
   <description>
     VSL (VERBA Specification Language) governance for ROS 2: reads ROS 2's own verdicts
     (Nav2 collision monitor, diagnostics, lifecycle, e-stop locks, the ROS graph) as
@@ -10,7 +10,7 @@
     interventions in a tamper-evident ledger, and holds human-authorised Terminal States.
   </description>
   <maintainer email="hello@supersemantics.org">Super Semantics</maintainer>
-  <license>MIT</license>
+  <license>Apache-2.0</license>
   <url type="repository">https://github.com/supersemantics/VSL-ROS2</url>
 
   <exec_depend>rclpy</exec_depend>
